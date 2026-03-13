@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Shrink Shot - Free HTML5 Game</title>
+<meta name="description" content="Play Shrink Shot - Dodge the ball using a paddle that continually shrinks and grows in size mid-play.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Shrink Shot - Free HTML5 Game">
+<meta property="og:description" content="Play Shrink Shot - Dodge the ball using a paddle that continually shrinks and grows in size mid-play.">
+<meta property="og:url" content="https://balinti.github.io/shrink-shot/">
+<meta property="og:image" content="https://balinti.github.io/shrink-shot/preview.png">
+<meta name="theme-color" content="#0a0a1a">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{
+    width:100%;height:100%;
+    background:linear-gradient(135deg,#0a0a1a 0%,#0d0d2b 50%,#0a1a0a 100%);
+    display:flex;flex-direction:column;align-items:center;
+    font-family:'Segoe UI',Arial,sans-serif;
+    color:#ccc;overflow-x:hidden;
+  }
+  #game-wrap{
+    display:flex;flex-direction:column;align-items:center;
+    width:100%;max-width:420px;
+    padding:8px 0;
+  }
+  #score-bar{
+    width:100%;max-width:420px;
+    display:flex;justify-content:space-between;align-items:center;
+    padding:6px 16px;font-size:13px;letter-spacing:1px;
+    color:#aaa;user-select:none;min-height:28px;
+  }
+  #score-bar span{color:#fff;font-weight:700;font-size:15px;}
+  canvas{
+    display:block;
+    width:100%;max-width:420px;
+    /* height controlled by JS */
+    touch-action:none;
+    cursor:pointer;
+    border-radius:12px;
+    box-shadow:0 0 40px rgba(100,80,255,0.3);
+  }
+  #seo-text{
+    max-width:420px;width:100%;
+    padding:18px 20px 30px;
+    font-size:13px;line-height:1.7;color:#666;
+  }
+  #seo-text h2{font-size:15px;color:#888;margin-bottom:8px;}
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <div id="score-bar">
+    <div>SCORE <span id="ui-score">0</span></div>
+    <div>BEST <span id="ui-best">0</span></div>
+    <div>MULT <span id="ui-mult">x1</span></div>
+  </div>
+  <canvas id="c"></canvas>
+</div>
+<div id="seo-text">
+  <h2>How to Play Shrink Shot</h2>
+  <p>
+    The paddle auto-tracks the ball — your only job is timing. Tap the screen
+    (or press Space / Enter) to <strong>Lock</strong> the paddle's current size
+    for 0.9 seconds and freeze the pulse cycle. Lock while the paddle is
+    <em>small</em> to earn 2x&ndash;4x multipliers; lock while it's big for a
+    safe 1x. Land a perfect centre-hit to charge your <strong>Graze Shield</strong>
+    — it auto-activates in slow-mo to save you from a near miss. How long can
+    you survive as the ball speeds up and the paddle shrinks?
+  </p>
+</div>
+<script>
+(function(){
+"use strict";
+
+// ── Canvas / DPI ──────────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+const LOGICAL_W = 420;
+const LOGICAL_H = 700;
+let dpr = 1;
+
+function resize(){
+  dpr = window.devicePixelRatio || 1;
+  canvas.width  = LOGICAL_W * dpr;
+  canvas.height = LOGICAL_H * dpr;
+  canvas.style.width  = LOGICAL_W + 'px';
+  canvas.style.height = LOGICAL_H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── Persistent best score ─────────────────────────────────────────────────────
+let best = parseInt(localStorage.getItem('shrinkshot_best') || '0', 10);
+
+// ── UI refs ───────────────────────────────────────────────────────────────────
+const uiScore = document.getElementById('ui-score');
+const uiBest  = document.getElementById('ui-best');
+const uiMult  = document.getElementById('ui-mult');
+uiBest.textContent = best;
+
+// ── State machine ─────────────────────────────────────────────────────────────
+// states: 'start' | 'playing' | 'gameover'
+let state = 'start';
+
+// ── Game variables ────────────────────────────────────────────────────────────
+let score = 0;
+let returns = 0;       // paddle-ball return count
+let hue = 200;         // HSL colour cycling base
+let timePlayed = 0;    // seconds
+
+// Ball
+let bx, by, bvx, bvy, bRadius;
+const BALL_R = 11;
+let ballTrail = [];
+const TRAIL_LEN = 18;
+
+// Paddle
+const PADDLE_Y    = LOGICAL_H - 70;
+const PADDLE_H    = 14;
+let   paddleX     = LOGICAL_W / 2;
+let   paddleW     = 120;  // current visual width (half = arm each side)
+const PADDLE_MIN_BASE  = 40;
+const PADDLE_MAX_BASE  = 140;
+
+// Pulse
+let pulseT       = 0;   // 0..1 cycle phase
+let pulsePeriod  = 2.0; // seconds per cycle
+let pulseMinW    = 40;
+let pulseMaxW    = 140;
+
+// Lock
+let locked       = false;
+let lockTimer    = 0;
+const LOCK_DUR   = 0.9;
+let lockedW      = 0;
+let multiplier   = 1;
+
+// Graze Shield
+let shieldCharged = false;
+let shieldActive  = false;
+let shieldTimer   = 0;
+const SHIELD_DUR  = 0.6;
+
+// Slow-mo
+let slowMo      = false;
+let slowMoTimer = 0;
+const SLOWMO_DUR = 0.18;
+let timeScale   = 1;
+
+// Screen shake
+let shakeAmt = 0;
+let shakeX   = 0;
+let shakeY   = 0;
+
+// RGB split (on shield save)
+let rgbSplit     = false;
+let rgbSplitTimer = 0;
+
+// Particles
+let particles = [];
+
+// Ghost (future paddle size)
+let ghostW = 0;
+
+// Heavy ball flag (every 10 returns)
+let heavyBall = false;
+
+// ── Difficulty helpers ────────────────────────────────────────────────────────
+function getBallSpeed(){
+  return 280 + Math.min(returns * 5, 180) + Math.min(timePlayed * 2, 60);
+}
+function getPulsePeriod(){
+  return Math.max(0.8, 2.0 - timePlayed * 0.02);
+}
+function getPulseMinW(){
+  return Math.max(22, 60 - timePlayed * 0.5);
+}
+function getAngleVariance(){
+  return timePlayed > 25 ? 0.35 : 0.05;
+}
+
+// ── Init game ─────────────────────────────────────────────────────────────────
+function initGame(){
+  score      = 0;
+  returns    = 0;
+  timePlayed = 0;
+  hue        = 200;
+
+  bRadius = BALL_R;
+  bx = LOGICAL_W / 2 + (Math.random() - 0.5) * 60;
+  by = 180;
+
+  let angle = Math.PI/2 + (Math.random()-0.5)*0.3;
+  let spd   = getBallSpeed();
+  bvx = Math.cos(angle) * spd;
+  bvy = Math.sin(angle) * spd;
+
+  paddleX  = LOGICAL_W / 2;
+  paddleW  = 120;
+  pulseT   = 0;
+
+  locked       = false;
+  lockTimer    = 0;
+  multiplier   = 1;
+
+  shieldCharged = false;
+  shieldActive  = false;
+  shieldTimer   = 0;
+
+  slowMo      = false;
+  slowMoTimer = 0;
+  timeScale   = 1;
+
+  shakeAmt = 0;
+  rgbSplit = false;
+
+  particles  = [];
+  ballTrail  = [];
+  heavyBall  = false;
+
+  updateUI();
+}
+
+// ── Main loop ─────────────────────────────────────────────────────────────────
+let lastTime = 0;
+
+function loop(ts){
+  requestAnimationFrame(loop);
+  let rawDt = Math.min((ts - lastTime) / 1000, 0.05);
+  lastTime = ts;
+  if(state !== 'playing') rawDt = 0;
+
+  // slow-mo
+  if(slowMo){
+    slowMoTimer -= rawDt;
+    if(slowMoTimer <= 0){ slowMo = false; timeScale = 1; }
+    else timeScale = 0.2;
+  } else {
+    timeScale = 1;
+  }
+  let dt = rawDt * timeScale;
+
+  // RGB split timer
+  if(rgbSplit){
+    rgbSplitTimer -= rawDt;
+    if(rgbSplitTimer <= 0) rgbSplit = false;
+  }
+
+  // Shake decay
+  shakeAmt *= Math.pow(0.05, rawDt);
+  shakeX = (Math.random()-0.5) * shakeAmt;
+  shakeY = (Math.random()-0.5) * shakeAmt;
+
+  if(state === 'playing') update(dt, rawDt);
+
+  draw();
+}
+
+// ── Update ────────────────────────────────────────────────────────────────────
+function update(dt, rawDt){
+  timePlayed += rawDt;
+  hue = (hue + rawDt * 20) % 360;
+
+  // Pulse
+  pulsePeriod = getPulsePeriod();
+  pulseMinW   = getPulseMinW();
+  pulseMaxW   = PADDLE_MAX_BASE;
+
+  if(!locked){
+    pulseT = (pulseT + dt / pulsePeriod) % 1;
+  } else {
+    lockTimer -= dt;
+    if(lockTimer <= 0){ locked = false; }
+  }
+
+  // Ghost: where will pulse be in 0.5s?
+  let gT = (pulseT + 0.5 / pulsePeriod) % 1;
+  ghostW = easeInOut(gT, pulseMinW, pulseMaxW);
+
+  // Current paddle width
+  if(locked){
+    paddleW = lockedW;
+  } else {
+    paddleW = easeInOut(pulseT, pulseMinW, pulseMaxW);
+  }
+
+  // Heavy ball every 10 returns
+  heavyBall = (returns > 0 && returns % 10 === 0);
+  bRadius = heavyBall ? BALL_R * 1.55 : BALL_R;
+
+  // Ball speed update
+  let spd = getBallSpeed() * (heavyBall ? 0.78 : 1);
+  let curSpd = Math.hypot(bvx, bvy);
+  if(curSpd > 0){
+    bvx = bvx / curSpd * spd;
+    bvy = bvy / curSpd * spd;
+  }
+
+  // Move ball
+  bx += bvx * dt;
+  by += bvy * dt;
+
+  // Trail
+  ballTrail.push({x: bx, y: by});
+  if(ballTrail.length > TRAIL_LEN) ballTrail.shift();
+
+  // Wall bounce
+  if(bx - bRadius < 0){
+    bx = bRadius;
+    bvx = Math.abs(bvx);
+    spawnWallSparks(bx, by);
+  }
+  if(bx + bRadius > LOGICAL_W){
+    bx = LOGICAL_W - bRadius;
+    bvx = -Math.abs(bvx);
+    spawnWallSparks(bx, by);
+  }
+  if(by - bRadius < 0){
+    by = bRadius;
+    bvy = Math.abs(bvy);
+    spawnWallSparks(bx, by);
+  }
+
+  // Paddle tracks ball
+  let targetX = bx;
+  let trackSpd = 400 + timePlayed * 3;
+  if(paddleX < targetX){
+    paddleX = Math.min(paddleX + trackSpd * dt, targetX);
+  } else {
+    paddleX = Math.max(paddleX - trackSpd * dt, targetX);
+  }
+  // Clamp paddle centre
+  paddleX = Math.max(paddleW/2, Math.min(LOGICAL_W - paddleW/2, paddleX));
+
+  // Paddle collision
+  let pLeft  = paddleX - paddleW / 2;
+  let pRight = paddleX + paddleW / 2;
+  let pTop   = PADDLE_Y - PADDLE_H / 2;
+  let pBot   = PADDLE_Y + PADDLE_H / 2;
+
+  let nearMiss = false;
+  if(bvy > 0 && by + bRadius >= pTop && by - bRadius <= pBot && by + bRadius <= pBot + 20){
+    if(bx >= pLeft - bRadius && bx <= pRight + bRadius){
+      // Hit paddle
+      by = pTop - bRadius;
+      bvy = -Math.abs(bvy);
+
+      // Angle variance
+      let av = getAngleVariance();
+      bvx += (Math.random() - 0.5) * spd * av * 2;
+      let ns = Math.hypot(bvx, bvy);
+      bvx = bvx / ns * spd;
+      bvy = bvy / ns * spd;
+      if(bvy > -100) bvy = -Math.abs(bvy) * 0.9;
+
+      returns++;
+
+      // Score + multiplier
+      let pts = 10 * multiplier;
+      let perfect = Math.abs(bx - paddleX) < paddleW * 0.15;
+      if(perfect){
+        pts += 20;
+        if(!shieldCharged) shieldCharged = true;
+        spawnPerfect(bx, pTop);
+      }
+      score += pts;
+      if(score > best){ best = score; localStorage.setItem('shrinkshot_best', best); }
+
+      // Sparks
+      let sCol = sparkColor(multiplier);
+      spawnHitSparks(bx, pTop, sCol, 18);
+
+      updateUI();
+    } else {
+      // Near miss check for graze shield
+      let distFromEdge = (bx < pLeft) ? pLeft - bx : bx - pRight;
+      if(distFromEdge < 22){
+        nearMiss = true;
+      }
+    }
+  }
+
+  // Ball missed paddle (off bottom)
+  if(by - bRadius > LOGICAL_H){
+    if(nearMiss && shieldCharged){
+      // Shield save!
+      shieldCharged = false;
+      shieldActive  = true;
+      shieldTimer   = SHIELD_DUR;
+      slowMo        = true;
+      slowMoTimer   = SLOWMO_DUR;
+      timeScale     = 0.2;
+      shakeAmt      = 18;
+      rgbSplit      = true;
+      rgbSplitTimer = 0.4;
+      // Bounce back
+      by  = PADDLE_Y - PADDLE_H / 2 - bRadius;
+      bvy = -Math.abs(bvy);
+      spawnHitSparks(bx, by, '#fff', 30);
+    } else {
+      triggerGameOver();
+    }
+  }
+
+  // Shield timer
+  if(shieldActive){
+    shieldTimer -= dt;
+    if(shieldTimer <= 0) shieldActive = false;
+  }
+
+  // Particles
+  updateParticles(dt);
+}
+
+// ── Trigger game over ─────────────────────────────────────────────────────────
+function triggerGameOver(){
+  if(score > best){ best = score; localStorage.setItem('shrinkshot_best', best); }
+  shakeAmt = 28;
+  state = 'gameover';
+  uiBest.textContent = best;
+  spawnDeathParticles();
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+function handleInput(){
+  if(state === 'start'){
+    state = 'playing';
+    initGame();
+  } else if(state === 'playing'){
+    doLock();
+  } else if(state === 'gameover'){
+    state = 'playing';
+    initGame();
+  }
+}
+
+canvas.addEventListener('pointerdown', e=>{ e.preventDefault(); handleInput(); });
+document.addEventListener('keydown', e=>{
+  if(e.code === 'Space' || e.code === 'Enter'){ e.preventDefault(); handleInput(); }
+});
+
+// ── Lock logic ────────────────────────────────────────────────────────────────
+function doLock(){
+  if(locked) return;
+  locked    = true;
+  lockTimer = LOCK_DUR;
+  lockedW   = paddleW;
+
+  // Multiplier based on paddle size relative to range
+  let range = pulseMaxW - pulseMinW;
+  let norm  = (lockedW - pulseMinW) / Math.max(range, 1); // 0=small,1=big
+  if(norm < 0.2)       { multiplier = 4; }
+  else if(norm < 0.45) { multiplier = 3; }
+  else if(norm < 0.7)  { multiplier = 2; }
+  else                  { multiplier = 1; }
+  updateUI();
+}
+
+// ── UI update ─────────────────────────────────────────────────────────────────
+function updateUI(){
+  uiScore.textContent = score;
+  uiBest.textContent  = best;
+  uiMult.textContent  = 'x' + multiplier;
+  uiMult.style.color  = multiplier >= 4 ? '#ffd700' : multiplier >= 3 ? '#ff69b4' : multiplier >= 2 ? '#a78bfa' : '#aaa';
+}
+
+// ── Easing ────────────────────────────────────────────────────────────────────
+function easeInOut(t, minV, maxV){
+  let e = t < 0.5 ? 2*t*t : -1+(4-2*t)*t;
+  return minV + (maxV - minV) * (0.5 + 0.5 * Math.sin(Math.PI * t - Math.PI/2));
+}
+
+// ── Particles ─────────────────────────────────────────────────────────────────
+function spawnHitSparks(x, y, color, count){
+  for(let i=0;i<count;i++){
+    let angle = -Math.PI + Math.random()*Math.PI;
+    let spd   = 80 + Math.random()*220;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle)*spd,
+      vy: Math.sin(angle)*spd,
+      life: 0.4 + Math.random()*0.3,
+      maxLife: 0.4 + Math.random()*0.3,
+      r: 2.5 + Math.random()*3,
+      color,
+      type: 'spark'
+    });
+  }
+}
+
+function spawnWallSparks(x, y){
+  let col = `hsl(${hue},80%,65%)`;
+  spawnHitSparks(x, y, col, 6);
+}
+
+function spawnPerfect(x, y){
+  // Ring burst
+  for(let i=0;i<20;i++){
+    let a = (i/20)*Math.PI*2;
+    particles.push({
+      x, y,
+      vx: Math.cos(a)*180,
+      vy: Math.sin(a)*180,
+      life: 0.5, maxLife: 0.5,
+      r: 3, color: '#fff',
+      type: 'perfect'
+    });
+  }
+  // Text pop
+  particles.push({
+    x, y: y - 20,
+    vx: 0, vy: -60,
+    life: 0.9, maxLife: 0.9,
+    text: 'PERFECT!',
+    color: '#ffd700',
+    type: 'text'
+  });
+}
+
+function spawnDeathParticles(){
+  let cols = ['#ff4444','#ff8800','#ffff44','#ff44ff'];
+  for(let i=0;i<50;i++){
+    let a   = Math.random()*Math.PI*2;
+    let spd = 100+Math.random()*300;
+    particles.push({
+      x: bx, y: by,
+      vx: Math.cos(a)*spd,
+      vy: Math.sin(a)*spd,
+      life: 0.6+Math.random()*0.6,
+      maxLife: 0.6+Math.random()*0.6,
+      r: 3+Math.random()*5,
+      color: cols[Math.floor(Math.random()*cols.length)],
+      type: 'spark'
+    });
+  }
+}
+
+function updateParticles(dt){
+  for(let i=particles.length-1;i>=0;i--){
+    let p = particles[i];
+    p.x    += p.vx * dt;
+    p.y    += p.vy * dt;
+    p.life -= dt;
+    if(p.type === 'spark') p.vy += 200 * dt;
+    if(p.life <= 0) particles.splice(i,1);
+  }
+}
+
+function sparkColor(mult){
+  if(mult >= 4) return '#ffd700';
+  if(mult >= 3) return '#ff69b4';
+  if(mult >= 2) return '#a78bfa';
+  return '#60a5fa';
+}
+
+// ── Draw ──────────────────────────────────────────────────────────────────────
+function draw(){
+  ctx.save();
+  ctx.translate(shakeX, shakeY);
+
+  // Background
+  let grad = ctx.createLinearGradient(0,0,LOGICAL_W,LOGICAL_H);
+  grad.addColorStop(0, '#080818');
+  grad.addColorStop(1, '#0d0d28');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0,0,LOGICAL_W,LOGICAL_H);
+
+  // Grid
+  drawGrid();
+
+  if(state === 'start'){
+    drawStart();
+  } else if(state === 'playing'){
+    drawGame();
+  } else {
+    drawGame(); // still show board
+    drawGameOver();
+  }
+
+  ctx.restore();
+}
+
+function drawGrid(){
+  ctx.save();
+  ctx.strokeStyle = 'rgba(80,80,160,0.08)';
+  ctx.lineWidth = 1;
+  let step = 40;
+  for(let x=0;x<LOGICAL_W;x+=step){
+    ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,LOGICAL_H); ctx.stroke();
+  }
+  for(let y=0;y<LOGICAL_H;y+=step){
+    ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(LOGICAL_W,y); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawGame(){
+  // Ball trail
+  for(let i=0;i<ballTrail.length;i++){
+    let t   = i / ballTrail.length;
+    let pt  = ballTrail[i];
+    let r   = bRadius * t * 0.85;
+    let a   = t * 0.35;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, Math.max(r,1), 0, Math.PI*2);
+    ctx.fillStyle = `hsla(${(hue+i*8)%360},90%,65%,${a})`;
+    ctx.fill();
+  }
+
+  // Ball (with optional RGB split)
+  if(rgbSplit && state === 'playing'){
+    let offset = 5;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+
+    ctx.beginPath(); ctx.arc(bx - offset, by, bRadius, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(255,0,0,0.7)'; ctx.fill();
+
+    ctx.beginPath(); ctx.arc(bx, by, bRadius, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(0,255,0,0.7)'; ctx.fill();
+
+    ctx.beginPath(); ctx.arc(bx + offset, by, bRadius, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(0,100,255,0.7)'; ctx.fill();
+
+    ctx.restore();
+  } else {
+    // Normal ball
+    let bGrad = ctx.createRadialGradient(bx-3, by-3, 1, bx, by, bRadius);
+    bGrad.addColorStop(0, `hsl(${hue},100%,90%)`);
+    bGrad.addColorStop(1, `hsl(${(hue+40)%360},90%,55%)`);
+    ctx.beginPath(); ctx.arc(bx, by, bRadius, 0, Math.PI*2);
+    ctx.fillStyle = bGrad; ctx.fill();
+
+    if(heavyBall){
+      ctx.beginPath(); ctx.arc(bx, by, bRadius+3, 0, Math.PI*2);
+      ctx.strokeStyle = `hsl(${(hue+180)%360},100%,70%)`;
+      ctx.lineWidth = 2; ctx.stroke();
+    }
+
+    // Glow
+    ctx.shadowColor = `hsl(${hue},100%,60%)`;
+    ctx.shadowBlur  = 18;
+    ctx.beginPath(); ctx.arc(bx, by, bRadius, 0, Math.PI*2);
+    ctx.fillStyle = `hsl(${hue},100%,70%)`; ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  // Ghost paddle
+  drawGhostPaddle();
+
+  // Paddle
+  drawPaddle();
+
+  // Particles
+  drawParticles();
+
+  // Shield aura
+  if(shieldCharged || shieldActive){
+    let auraR = paddleW/2 + 18;
+    let auraGrad = ctx.createRadialGradient(paddleX, PADDLE_Y, auraR*0.4, paddleX, PADDLE_Y, auraR);
+    let col = shieldActive ? 'rgba(255,255,255,' : 'rgba(100,200,255,';
+    auraGrad.addColorStop(0, col+'0.15)');
+    auraGrad.addColorStop(1, col+'0)');
+    ctx.beginPath();
+    ctx.arc(paddleX, PADDLE_Y, auraR, 0, Math.PI*2);
+    ctx.fillStyle = auraGrad;
+    ctx.fill();
+    // pulse ring
+    ctx.beginPath();
+    ctx.arc(paddleX, PADDLE_Y, auraR * (0.8 + 0.2*Math.sin(Date.now()/150)), 0, Math.PI*2);
+    ctx.strokeStyle = shieldActive ? 'rgba(255,255,200,0.7)' : 'rgba(100,200,255,0.5)';
+    ctx.lineWidth   = 2;
+    ctx.stroke();
+  }
+}
+
+function drawGhostPaddle(){
+  let pLeft  = paddleX - ghostW/2;
+  let pRight = paddleX + ghostW/2;
+  ctx.beginPath();
+  ctx.roundRect(pLeft, PADDLE_Y - PADDLE_H/2, ghostW, PADDLE_H, 7);
+  ctx.strokeStyle = `hsla(${(hue+60)%360},80%,70%,0.25)`;
+  ctx.lineWidth   = 2;
+  ctx.setLineDash([4,4]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawPaddle(){
+  let pLeft = paddleX - paddleW/2;
+  let pTop  = PADDLE_Y - PADDLE_H/2;
+  let col1  = `hsl(${hue},90%,65%)`;
+  let col2  = `hsl(${(hue+50)%360},90%,55%)`;
+
+  // Glow
+  ctx.shadowColor = col1;
+  ctx.shadowBlur  = locked ? 24 : 14;
+
+  let pg = ctx.createLinearGradient(pLeft, pTop, pLeft+paddleW, pTop+PADDLE_H);
+  pg.addColorStop(0, col1);
+  pg.addColorStop(1, col2);
+  ctx.beginPath();
+  ctx.roundRect(pLeft, pTop, paddleW, PADDLE_H, 7);
+  ctx.fillStyle = pg;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Lock timer bar
+  if(locked){
+    let frac = Math.max(0, lockTimer / LOCK_DUR);
+    let barH = 4;
+    let barY = pTop + PADDLE_H + 5;
+    ctx.beginPath();
+    ctx.roundRect(pLeft, barY, paddleW, barH, 2);
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(pLeft, barY, paddleW * frac, barH, 2);
+    ctx.fillStyle = sparkColor(multiplier);
+    ctx.fill();
+
+    // Multiplier label
+    ctx.font = 'bold 14px Arial';
+    ctx.fillStyle = sparkColor(multiplier);
+    ctx.textAlign = 'center';
+    ctx.fillText('x' + multiplier, paddleX, pTop - 10);
+  }
+}
+
+function drawParticles(){
+  for(let p of particles){
+    let t = p.life / p.maxLife;
+    if(p.type === 'text'){
+      let a = Math.max(0, p.life / p.maxLife);
+      ctx.globalAlpha = a;
+      ctx.font        = 'bold 18px Arial';
+      ctx.fillStyle   = p.color;
+      ctx.textAlign   = 'center';
+      ctx.fillText(p.text, p.x, p.y);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.globalAlpha = Math.max(0, t * 0.9);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * t + 0.5, 0, Math.PI*2);
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawStart(){
+  // Overlay
+  ctx.fillStyle = 'rgba(5,5,20,0.72)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  // Title glow
+  ctx.save();
+  ctx.shadowColor = `hsl(${hue},100%,60%)`;
+  ctx.shadowBlur  = 30;
+  ctx.font        = 'bold 54px Arial';
+  ctx.fillStyle   = `hsl(${hue},100%,75%)`;
+  ctx.textAlign   = 'center';
+  ctx.fillText('SHRINK', LOGICAL_W/2, LOGICAL_H/2 - 60);
+  ctx.fillStyle   = `hsl(${(hue+60)%360},100%,75%)`;
+  ctx.fillText('SHOT', LOGICAL_W/2, LOGICAL_H/2 - 2);
+  ctx.shadowBlur  = 0;
+  ctx.restore();
+
+  // Subtitle
+  ctx.font      = '16px Arial';
+  ctx.fillStyle = '#aaa';
+  ctx.textAlign = 'center';
+  ctx.fillText('Risk Lock', LOGICAL_W/2, LOGICAL_H/2 + 34);
+
+  // Pulse "tap to start"
+  let pulse = 0.6 + 0.4 * Math.sin(Date.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.font        = 'bold 20px Arial';
+  ctx.fillStyle   = '#fff';
+  ctx.fillText('TAP TO START', LOGICAL_W/2, LOGICAL_H/2 + 90);
+  ctx.globalAlpha = 1;
+
+  // Hint
+  ctx.font      = '13px Arial';
+  ctx.fillStyle = '#555';
+  ctx.fillText('Space / Enter / Tap = Lock paddle size', LOGICAL_W/2, LOGICAL_H/2 + 126);
+
+  // Animated demo ball
+  let demoT = Date.now() / 1000;
+  let dbx   = LOGICAL_W/2 + Math.sin(demoT*1.2)*90;
+  let dby   = LOGICAL_H/2 - 180 + Math.abs(Math.sin(demoT*0.9))*60;
+  ctx.beginPath(); ctx.arc(dbx, dby, 9, 0, Math.PI*2);
+  ctx.fillStyle = `hsl(${(hue+demoT*30)%360},100%,70%)`;
+  ctx.fill();
+}
+
+function drawGameOver(){
+  ctx.fillStyle = 'rgba(5,5,20,0.80)';
+  ctx.fillRect(0, 0, LOGICAL_W, LOGICAL_H);
+
+  ctx.font      = 'bold 44px Arial';
+  ctx.fillStyle = '#ff4455';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#ff0033';
+  ctx.shadowBlur  = 20;
+  ctx.fillText('GAME OVER', LOGICAL_W/2, LOGICAL_H/2 - 80);
+  ctx.shadowBlur = 0;
+
+  ctx.font      = '22px Arial';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Score  ' + score, LOGICAL_W/2, LOGICAL_H/2 - 24);
+
+  ctx.font      = '17px Arial';
+  ctx.fillStyle = '#aaa';
+  ctx.fillText('Best  ' + best, LOGICAL_W/2, LOGICAL_H/2 + 14);
+
+  let pulse = 0.6 + 0.4 * Math.sin(Date.now() / 400);
+  ctx.globalAlpha = pulse;
+  ctx.font        = 'bold 20px Arial';
+  ctx.fillStyle   = '#fff';
+  ctx.fillText('TAP TO RETRY', LOGICAL_W/2, LOGICAL_H/2 + 70);
+  ctx.globalAlpha = 1;
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+requestAnimationFrame(function(ts){ lastTime = ts; requestAnimationFrame(loop); });
+
+})();
+</script>
+</body>
+</html>
